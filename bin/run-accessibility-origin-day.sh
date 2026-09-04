@@ -22,6 +22,8 @@ ORIGIN_SLUGS=${BUS_ACCESSIBILITY_ORIGIN_SLUGS:-}
 FORCE_TRANSFER=${BUS_ACCESSIBILITY_FORCE_TRANSFER:-false}
 FORCE_RENDER=${BUS_ACCESSIBILITY_FORCE_RENDER:-false}
 WAIT_DAY_LOCK=${BUS_ACCESSIBILITY_WAIT_DAY_LOCK:-false}
+TRANSFER_OUTPUT_MODE=${BUS_TRANSFER_OUTPUT_MODE:-accessibility-light}
+TRANSFER_REBUILD_SUMMARIES=${BUS_TRANSFER_REBUILD_SUMMARIES:-false}
 
 mkdir -p "$ORIGIN_ROOT" "$RENDER_JSON_DIR" "$CONTOUR_STATS_ROOT" "$TILE_ROOT_BASE/$TILE_PREFIX_ROOT"
 
@@ -85,8 +87,7 @@ transfer_complete() {
 
 transfer_has_reachable_journeys() {
   local slug="$1"
-  partition_has_parquet "$(transfer_partition_dir "$slug" journeys)" \
-    && partition_has_parquet "$(transfer_partition_dir "$slug" journey-fragments)"
+  partition_has_parquet "$(transfer_partition_dir "$slug" journeys)"
 }
 
 transfer_any() {
@@ -326,6 +327,8 @@ run_transfer_origin() {
     BUS_TRANSFER_FLUSH_EVERY_BUCKET="${BUS_TRANSFER_FLUSH_EVERY_BUCKET:-false}" \
     BUS_TRANSFER_WRITE_BATCH_ROWS="${BUS_TRANSFER_WRITE_BATCH_ROWS:-250000}" \
     BUS_TRANSFER_POTENTIAL_OUTPUT_PARTITIONS="${BUS_TRANSFER_POTENTIAL_OUTPUT_PARTITIONS:-4}" \
+    BUS_TRANSFER_OUTPUT_MODE="$TRANSFER_OUTPUT_MODE" \
+    BUS_TRANSFER_REBUILD_SUMMARIES="$TRANSFER_REBUILD_SUMMARIES" \
     BUS_TRANSFER_STOP_BEFORE_LOCAL_TIME="${BUS_TRANSFER_STOP_BEFORE_LOCAL_TIME-23:59}" \
     ./bin/run-transfer-potential.sh
   if transfer_complete "$slug"; then

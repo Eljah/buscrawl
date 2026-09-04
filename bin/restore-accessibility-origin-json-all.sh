@@ -80,7 +80,7 @@ def dates_with_parquet(base):
             dates.add(item.name.split("=", 1)[1])
     return dates
 
-complete_dates = dates_with_parquet(root) & dates_with_parquet(fragments_root) & dates_with_parquet(counts_root)
+complete_dates = dates_with_parquet(root) & dates_with_parquet(counts_root)
 tile_dates = {
     item.name[:10]
     for item in tile_root.glob("????-??-??-????")

@@ -63,6 +63,11 @@ public class BusTransferPotentialJob {
             System.getenv().getOrDefault("BUS_TRANSFER_PROFILE", "false")
     );
 
+    private enum OutputMode {
+        FULL,
+        ACCESSIBILITY_LIGHT
+    }
+
     public static void main(String[] args) throws Exception {
         Path trafficBehaviorDir = Path.of(System.getenv().getOrDefault(
                 "BUS_TRAFFIC_BEHAVIOR_DIR",
@@ -123,6 +128,8 @@ public class BusTransferPotentialJob {
         boolean backfill = Boolean.parseBoolean(System.getenv().getOrDefault("BUS_TRANSFER_BACKFILL", "false"));
         int writeBatchRows = Integer.parseInt(System.getenv().getOrDefault("BUS_TRANSFER_WRITE_BATCH_ROWS", "100000"));
         boolean flushEveryBucket = Boolean.parseBoolean(System.getenv().getOrDefault("BUS_TRANSFER_FLUSH_EVERY_BUCKET", "true"));
+        OutputMode outputMode = parseOutputMode(System.getenv().getOrDefault("BUS_TRANSFER_OUTPUT_MODE", "full"));
+        boolean rebuildSummaries = Boolean.parseBoolean(System.getenv().getOrDefault("BUS_TRANSFER_REBUILD_SUMMARIES", "true"));
         Instant stopDeadline = computeStopDeadline(cityZone, stopBeforeLocalTimeText);
 
         Files.createDirectories(outputRoot);
@@ -191,6 +198,7 @@ public class BusTransferPotentialJob {
                         outputPartitions,
                         writeBatchRows,
                         flushEveryBucket,
+                        outputMode,
                         state.processedBucketKeys,
                         remainingBuckets,
                         stopDeadline
@@ -205,7 +213,16 @@ public class BusTransferPotentialJob {
                 System.out.println("BusTransferPotentialJob: no unprocessed 10-minute buckets completed in this run");
                 return;
             }
-            rebuildSummaries(spark, outputRoot, outputPartitions);
+            if (outputMode == OutputMode.FULL && rebuildSummaries) {
+                rebuildSummaries(spark, outputRoot, outputPartitions);
+            } else {
+                System.out.printf(
+                        Locale.ROOT,
+                        "BusTransferPotentialJob: skipped summaries outputMode=%s rebuildSummaries=%s%n",
+                        outputMode,
+                        rebuildSummaries
+                );
+            }
             updateState(stateFile, processedBucketKeys);
         } finally {
             spark.stop();
@@ -244,6 +261,17 @@ public class BusTransferPotentialJob {
         return dates;
     }
 
+    private static OutputMode parseOutputMode(String value) {
+        String normalized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+        if (normalized.equals("accessibility-light") || normalized.equals("light") || normalized.equals("best-times")) {
+            return OutputMode.ACCESSIBILITY_LIGHT;
+        }
+        if (normalized.isBlank() || normalized.equals("full")) {
+            return OutputMode.FULL;
+        }
+        throw new IllegalArgumentException("Unsupported BUS_TRANSFER_OUTPUT_MODE: " + value);
+    }
+
     private static ProcessResult processServiceDate(
             SparkSession spark,
             Dataset<Row> allSegmentTrips,
@@ -265,6 +293,7 @@ public class BusTransferPotentialJob {
             int outputPartitions,
             int writeBatchRows,
             boolean flushEveryBucket,
+            OutputMode outputMode,
             Collection<String> alreadyProcessedBucketKeys,
             int maxBucketsToProcess,
             Instant stopDeadline
@@ -374,6 +403,9 @@ public class BusTransferPotentialJob {
         List<Row> bufferedJourneyRows = new ArrayList<>();
         List<Row> bufferedFragmentRows = new ArrayList<>();
         List<Row> bufferedCountRows = new ArrayList<>();
+        StructType outputJourneySchema = outputMode == OutputMode.ACCESSIBILITY_LIGHT
+                ? accessibilityJourneySchema()
+                : journeySchema();
         long detailedJourneyCount = 0L;
         long possiblePerOrigin = Math.max(0, orderedStops.size() - 1L);
 
@@ -407,7 +439,9 @@ public class BusTransferPotentialJob {
             List<Row> countRows = flushEveryBucket ? new ArrayList<>() : bufferedCountRows;
             TransferSearchStats stats = TRANSFER_PROFILE_ENABLED ? new TransferSearchStats(serviceDateText, bucketMinute) : null;
             clearBucketPartition(outputRoot.resolve(JOURNEYS_DIR), serviceDateText, bucketMinute);
-            clearBucketPartition(outputRoot.resolve(FRAGMENTS_DIR), serviceDateText, bucketMinute);
+            if (outputMode == OutputMode.FULL) {
+                clearBucketPartition(outputRoot.resolve(FRAGMENTS_DIR), serviceDateText, bucketMinute);
+            }
             clearBucketPartition(outputRoot.resolve(REQUEST_COUNTS_DIR), serviceDateText, bucketMinute);
 
             for (String originStopId : orderedOriginStops) {
@@ -437,6 +471,27 @@ public class BusTransferPotentialJob {
                     StateNode destination = entry.getValue();
                     reachableRequests++;
                     if (detailedJourneyCount >= maxDetailedJourneysPerDay) {
+                        continue;
+                    }
+                    if (outputMode == OutputMode.ACCESSIBILITY_LIGHT) {
+                        journeyRows.add(RowFactory.create(
+                                Date.valueOf(serviceDate),
+                                weekdayIso,
+                                bucketMinute,
+                                requestedDepartureAt,
+                                originStopId,
+                                destinationStopId,
+                                true,
+                                destination.arrivalSecond - bucketSecond
+                        ));
+                        detailedJourneyCount++;
+                        if (flushEveryBucket && journeyRows.size() >= writeBatchRows) {
+                            long flushStarted = System.nanoTime();
+                            flushRows(spark, journeyRows, outputJourneySchema, outputRoot.resolve(JOURNEYS_DIR), outputPartitions);
+                            if (stats != null) {
+                                stats.flushNanos += System.nanoTime() - flushStarted;
+                            }
+                        }
                         continue;
                     }
                     long reconstructStarted = System.nanoTime();
@@ -529,8 +584,10 @@ public class BusTransferPotentialJob {
             pendingStateBucketKeys.add(bucketKey);
             long flushStarted = System.nanoTime();
             if (flushEveryBucket || journeyRows.size() >= writeBatchRows || fragmentRows.size() >= writeBatchRows) {
-                flushRows(spark, journeyRows, journeySchema(), outputRoot.resolve(JOURNEYS_DIR), outputPartitions);
-                flushRows(spark, fragmentRows, fragmentSchema(), outputRoot.resolve(FRAGMENTS_DIR), outputPartitions);
+                flushRows(spark, journeyRows, outputJourneySchema, outputRoot.resolve(JOURNEYS_DIR), outputPartitions);
+                if (outputMode == OutputMode.FULL) {
+                    flushRows(spark, fragmentRows, fragmentSchema(), outputRoot.resolve(FRAGMENTS_DIR), outputPartitions);
+                }
                 flushRows(spark, countRows, requestCountSchema(), outputRoot.resolve(REQUEST_COUNTS_DIR), outputPartitions);
                 updateState(stateFile, pendingStateBucketKeys);
                 processedBucketKeySet.addAll(pendingStateBucketKeys);
@@ -555,8 +612,10 @@ public class BusTransferPotentialJob {
         }
 
         if (!pendingStateBucketKeys.isEmpty()) {
-            flushRows(spark, bufferedJourneyRows, journeySchema(), outputRoot.resolve(JOURNEYS_DIR), outputPartitions);
-            flushRows(spark, bufferedFragmentRows, fragmentSchema(), outputRoot.resolve(FRAGMENTS_DIR), outputPartitions);
+            flushRows(spark, bufferedJourneyRows, outputJourneySchema, outputRoot.resolve(JOURNEYS_DIR), outputPartitions);
+            if (outputMode == OutputMode.FULL) {
+                flushRows(spark, bufferedFragmentRows, fragmentSchema(), outputRoot.resolve(FRAGMENTS_DIR), outputPartitions);
+            }
             flushRows(spark, bufferedCountRows, requestCountSchema(), outputRoot.resolve(REQUEST_COUNTS_DIR), outputPartitions);
             updateState(stateFile, pendingStateBucketKeys);
             processedBucketKeySet.addAll(pendingStateBucketKeys);
@@ -1360,6 +1419,19 @@ public class BusTransferPotentialJob {
                 new StructField("routePattern", DataTypes.StringType, false, Metadata.empty()),
                 new StructField("firstBoardAt", DataTypes.TimestampType, false, Metadata.empty()),
                 new StructField("finalAlightAt", DataTypes.TimestampType, false, Metadata.empty())
+        });
+    }
+
+    private static StructType accessibilityJourneySchema() {
+        return new StructType(new StructField[]{
+                new StructField("serviceDate", DataTypes.DateType, false, Metadata.empty()),
+                new StructField("weekdayIso", DataTypes.IntegerType, false, Metadata.empty()),
+                new StructField("departureBucketMinute", DataTypes.IntegerType, false, Metadata.empty()),
+                new StructField("requestedDepartureAt", DataTypes.TimestampType, false, Metadata.empty()),
+                new StructField("originStopId", DataTypes.StringType, false, Metadata.empty()),
+                new StructField("destinationStopId", DataTypes.StringType, false, Metadata.empty()),
+                new StructField("reachable", DataTypes.BooleanType, false, Metadata.empty()),
+                new StructField("totalJourneySeconds", DataTypes.IntegerType, false, Metadata.empty())
         });
     }
 
