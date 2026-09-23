@@ -49,6 +49,7 @@ public class BusDashboardServer {
     private final AtomicReference<byte[]> cachedRubberinessJson = new AtomicReference<>();
     private final AtomicReference<byte[]> cachedSpeedMapJson = new AtomicReference<>();
     private final AtomicReference<byte[]> cachedAccessibilityMapJson = new AtomicReference<>();
+    private final AtomicReference<byte[]> cachedJamAnalysisJson = new AtomicReference<>();
     private final AtomicReference<Map<String, Object>> cachedRubberinessPayload = new AtomicReference<>();
     private final AtomicReference<byte[]> cachedMapConfigJson = new AtomicReference<>();
     private final AtomicReference<byte[]> cachedIndexHtml = new AtomicReference<>();
@@ -60,6 +61,7 @@ public class BusDashboardServer {
     private final AtomicReference<byte[]> cachedSpeedMapHtml = new AtomicReference<>();
     private final AtomicReference<byte[]> cachedAccessibilityMapHtml = new AtomicReference<>();
     private final AtomicReference<byte[]> cachedAccessibilityAdminHtml = new AtomicReference<>();
+    private final AtomicReference<byte[]> cachedJamAnalysisHtml = new AtomicReference<>();
     private final Path statsCacheFile;
     private final Path routeMovementCacheFile;
     private final Path traceCacheFile;
@@ -68,6 +70,7 @@ public class BusDashboardServer {
     private final Path rubberinessCacheFile;
     private final Path speedMapCacheFile;
     private final Path accessibilityMapCacheFile;
+    private final Path jamAnalysisCacheFile;
     private final Path accessibilityMapIndexFile;
     private final Path accessibilityMapDir;
     private final Path accessibilityOriginConfigFile;
@@ -86,6 +89,7 @@ public class BusDashboardServer {
             Path rubberinessCacheFile,
             Path speedMapCacheFile,
             Path accessibilityMapCacheFile,
+            Path jamAnalysisCacheFile,
             Path accessibilityMapIndexFile,
             Path accessibilityMapDir,
             Path accessibilityOriginConfigFile,
@@ -103,6 +107,7 @@ public class BusDashboardServer {
         this.rubberinessCacheFile = rubberinessCacheFile;
         this.speedMapCacheFile = speedMapCacheFile;
         this.accessibilityMapCacheFile = accessibilityMapCacheFile;
+        this.jamAnalysisCacheFile = jamAnalysisCacheFile;
         this.accessibilityMapIndexFile = accessibilityMapIndexFile;
         this.accessibilityMapDir = accessibilityMapDir;
         this.accessibilityOriginConfigFile = accessibilityOriginConfigFile;
@@ -146,6 +151,10 @@ public class BusDashboardServer {
                 "BUS_DASHBOARD_ACCESSIBILITY_MAP_CACHE_FILE",
                 statsCacheFile.resolveSibling("accessibility-map.json").toString()
         ));
+        Path jamAnalysisCacheFile = Path.of(System.getenv().getOrDefault(
+                "BUS_DASHBOARD_JAM_ANALYSIS_CACHE_FILE",
+                statsCacheFile.resolveSibling("jam-analysis.json").toString()
+        ));
         Path accessibilityMapIndexFile = Path.of(System.getenv().getOrDefault(
                 "BUS_DASHBOARD_ACCESSIBILITY_MAP_INDEX_FILE",
                 statsCacheFile.resolveSibling("accessibility-map-index.json").toString()
@@ -185,6 +194,7 @@ public class BusDashboardServer {
                 rubberinessCacheFile,
                 speedMapCacheFile,
                 accessibilityMapCacheFile,
+                jamAnalysisCacheFile,
                 accessibilityMapIndexFile,
                 accessibilityMapDir,
                 accessibilityOriginConfigFile,
@@ -207,6 +217,7 @@ public class BusDashboardServer {
         cachedSpeedMapHtml.set(loadResourceBytes("dashboard/speed-map.html"));
         cachedAccessibilityMapHtml.set(loadResourceBytes("dashboard/accessibility-map.html"));
         cachedAccessibilityAdminHtml.set(loadResourceBytes("dashboard/accessibility-admin.html"));
+        cachedJamAnalysisHtml.set(loadResourceBytes("dashboard/jam-analysis.html"));
         refreshCache();
 
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -224,6 +235,7 @@ public class BusDashboardServer {
         server.createContext("/api/rubberiness-details", this::handleRubberinessDetailsRequest);
         server.createContext("/api/speed-map", exchange -> writeResponse(exchange, 200, "application/json; charset=utf-8", cachedSpeedMapJson.get()));
         server.createContext("/api/accessibility-map", this::handleAccessibilityMapRequest);
+        server.createContext("/api/jam-analysis", exchange -> writeResponse(exchange, 200, "application/json; charset=utf-8", cachedJamAnalysisJson.get()));
         server.createContext("/api/accessibility-map-index", this::handleAccessibilityMapIndexRequest);
         server.createContext("/api/accessibility-origins-config", this::handleAccessibilityOriginConfigRequest);
         server.createContext("/api/map-config", exchange -> writeResponse(exchange, 200, "application/json; charset=utf-8", cachedMapConfigJson.get()));
@@ -235,6 +247,7 @@ public class BusDashboardServer {
         server.createContext("/speed-map", exchange -> writeResponse(exchange, 200, "text/html; charset=utf-8", cachedSpeedMapHtml.get()));
         server.createContext("/accessibility-map", exchange -> writeResponse(exchange, 200, "text/html; charset=utf-8", cachedAccessibilityMapHtml.get()));
         server.createContext("/accessibility-admin", exchange -> writeResponse(exchange, 200, "text/html; charset=utf-8", cachedAccessibilityAdminHtml.get()));
+        server.createContext("/jam-analysis", exchange -> writeResponse(exchange, 200, "text/html; charset=utf-8", cachedJamAnalysisHtml.get()));
         server.createContext("/tiles", this::handleTileRequest);
         server.createContext("/", exchange -> writeResponse(exchange, 200, "text/html; charset=utf-8", cachedIndexHtml.get()));
         server.setExecutor(Executors.newCachedThreadPool());
@@ -278,6 +291,9 @@ public class BusDashboardServer {
         )));
         cachedAccessibilityMapJson.set(loadJsonCache(accessibilityMapCacheFile, emptyAccessibilityMapPayload(
                 "Accessibility map cache file not found: " + accessibilityMapCacheFile
+        )));
+        cachedJamAnalysisJson.set(loadJsonCache(jamAnalysisCacheFile, emptyJamAnalysisPayload(
+                "Jam analysis cache file not found: " + jamAnalysisCacheFile
         )));
         cachedMapConfigJson.set(loadJsonCache(mapConfigFile, emptyMapConfigPayload(
                 "Map config file not found: " + mapConfigFile
@@ -351,6 +367,17 @@ public class BusDashboardServer {
         payload.put("reachableStops", 0);
         payload.put("roadWays", 0);
         payload.put("segments", List.of());
+        return payload;
+    }
+
+    private static Map<String, Object> emptyJamAnalysisPayload(String message) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("updatedAt", OffsetDateTime.now(ZoneOffset.UTC).toString());
+        payload.put("status", "empty");
+        payload.put("message", message);
+        payload.put("timezone", "Europe/Moscow");
+        payload.put("catalog", Map.of("routes", List.of(), "segments", List.of(), "turnbacks", List.of()));
+        payload.put("analysis", Map.of("status", "empty"));
         return payload;
     }
 

@@ -511,6 +511,10 @@ public class RouteTopology {
         public String getDisplayRouteNumber() {
             return displayRouteNumber;
         }
+
+        public int getTransportType() {
+            return transportType;
+        }
     }
 
     public static final class StopInfo {
@@ -654,6 +658,66 @@ public class RouteTopology {
             this.endStopLatitude = endStopLatitude;
             this.endStopLongitude = endStopLongitude;
             this.distanceMeters = distanceMeters;
+        }
+
+        public String getSegmentId() {
+            return segmentId;
+        }
+
+        public String getInternalRouteId() {
+            return internalRouteId;
+        }
+
+        public String getRouteNumber() {
+            return routeNumber;
+        }
+
+        public int getDirection() {
+            return direction;
+        }
+
+        public int getStartStopOrder() {
+            return startStopOrder;
+        }
+
+        public int getEndStopOrder() {
+            return endStopOrder;
+        }
+
+        public String getStartStopId() {
+            return startStopId;
+        }
+
+        public String getStartStopName() {
+            return startStopName;
+        }
+
+        public double getStartStopLatitude() {
+            return startStopLatitude;
+        }
+
+        public double getStartStopLongitude() {
+            return startStopLongitude;
+        }
+
+        public String getEndStopId() {
+            return endStopId;
+        }
+
+        public String getEndStopName() {
+            return endStopName;
+        }
+
+        public double getEndStopLatitude() {
+            return endStopLatitude;
+        }
+
+        public double getEndStopLongitude() {
+            return endStopLongitude;
+        }
+
+        public double getDistanceMeters() {
+            return distanceMeters;
         }
     }
 }

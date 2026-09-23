@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jam Analysis</title>
+  <style>
+    :root {
+      --bg: #eef1ea;
+      --panel: #fffdf7;
+      --ink: #17212b;
+      --muted: #65717c;
+      --line: #c95f34;
+      --blue: #245d8f;
+      --green: #318b62;
+      --grid: #d8ddd2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: "Trebuchet MS", Verdana, sans-serif;
+      background:
+        radial-gradient(circle at 10% 0%, rgba(201, 95, 52, 0.18), transparent 26%),
+        linear-gradient(180deg, #f7f1e4 0%, var(--bg) 100%);
+    }
+    .wrap { max-width: 1420px; margin: 0 auto; padding: 24px 18px 44px; }
+    .top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: clamp(32px, 4vw, 52px); line-height: 1; letter-spacing: -0.04em; }
+    h2 { margin: 0 0 12px; font-size: 22px; }
+    a { color: var(--ink); }
+    .muted { color: var(--muted); }
+    .panel {
+      margin-top: 18px;
+      padding: 16px;
+      border: 1px solid rgba(23, 33, 43, 0.1);
+      border-radius: 18px;
+      background: rgba(255, 253, 247, 0.94);
+      box-shadow: 0 16px 36px rgba(23, 33, 43, 0.08);
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+    label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+    input, select {
+      width: 100%;
+      padding: 10px 11px;
+      border: 1px solid rgba(23, 33, 43, 0.16);
+      border-radius: 12px;
+      background: #fff;
+      color: var(--ink);
+      font: inherit;
+    }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    .kpi { padding: 14px; border-radius: 14px; background: #f5efe2; border: 1px solid rgba(23, 33, 43, 0.08); }
+    .kpi b { display: block; font-size: 24px; margin-top: 5px; }
+    .gantt { overflow-x: auto; padding-bottom: 4px; }
+    .gantt-row { display: grid; grid-template-columns: 180px minmax(760px, 1fr); align-items: center; gap: 10px; min-height: 34px; }
+    .gantt-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+    .track { position: relative; height: 22px; border-radius: 12px; background: repeating-linear-gradient(90deg, #edf0e8 0, #edf0e8 70px, #e0e5db 71px); }
+    .bar { position: absolute; top: 3px; height: 16px; min-width: 3px; border-radius: 9px; background: var(--line); }
+    .bar.turn { background: var(--green); }
+    .bar.bad { background: #7a8089; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 9px; border-bottom: 1px solid var(--grid); text-align: left; vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+    .scroll { max-height: 520px; overflow: auto; border: 1px solid var(--grid); border-radius: 12px; }
+    .pill { display: inline-block; padding: 3px 8px; border-radius: 999px; background: #e8ece4; font-size: 12px; }
+    .cmd { white-space: pre-wrap; font-family: Consolas, monospace; font-size: 12px; background: #17212b; color: #e8f0ee; padding: 12px; border-radius: 12px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="top">
+      <div>
+        <h1>Jam Analysis</h1>
+        <p class="muted">Reproducible cache-backed analysis for tram and trolleybus traffic jams.</p>
+      </div>
+      <a href="./">Back to dashboard</a>
+    </section>
+
+    <section class="panel">
+      <h2>Input fields</h2>
+      <div class="controls">
+        <label>Route
+          <select id="routeSelect"></select>
+        </label>
+        <label>Segment
+          <select id="segmentSelect"></select>
+        </label>
+        <label>Direction
+          <select id="directionSelect">
+            <option value="">any</option>
+            <option value="0">0</option>
+            <option value="1">1</option>
+          </select>
+        </label>
+        <label>Probe time inside jam
+          <input id="probeInput" type="datetime-local">
+        </label>
+        <label>Dispatcher command time
+          <input id="commandInput" type="datetime-local">
+        </label>
+      </div>
+      <p class="muted">The page is read-only. Use these values to run the cache job; the dashboard reloads the generated JSON.</p>
+      <pre class="cmd" id="commandPreview"></pre>
+    </section>
+
+    <section class="panel">
+      <h2>Detected jam</h2>
+      <div class="kpis" id="kpis"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Arrival and departure Gantt</h2>
+      <div id="gantt" class="gantt"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Standing vehicles over time</h2>
+      <p class="muted">Count is derived from the same segment-matched Gantt episodes, minute by minute.</p>
+      <div id="queueChart"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Turnback Gantt</h2>
+      <p class="muted">Green means the vehicle could receive a command before passing a known turnback point. Gray means unreliable/no known turnback/already past.</p>
+      <div id="turnbackGantt" class="gantt"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Direction-aware interval comparison</h2>
+      <div class="scroll"><table id="intervalTable"></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Turnback catalog</h2>
+      <div class="scroll"><table id="turnbackTable"></table></div>
+    </section>
+  </main>
+
+  <script>
+    const state = { payload: null };
+    const fmt = (v) => v == null || Number.isNaN(v) ? "" : String(v);
+    const byId = (id) => document.getElementById(id);
+
+    function toInputDateTime(value) {
+      if (!value) return "";
+      return String(value).replace(" ", "T").slice(0, 16);
+    }
+
+    function rowHtml(cells, header = false) {
+      const tag = header ? "th" : "td";
+      return "<tr>" + cells.map((cell) => `<${tag}>${cell == null ? "" : cell}</${tag}>`).join("") + "</tr>";
+    }
+
+    function populateControls(payload) {
+      const routes = payload.catalog?.routes || [];
+      const segments = payload.catalog?.segments || [];
+      byId("routeSelect").innerHTML = '<option value="">any</option>' + routes
+        .map((r) => `<option value="${r.internalRouteId}">${r.routeNumber} (${r.internalRouteId}, type ${r.transportType})</option>`)
+        .join("");
+      byId("segmentSelect").innerHTML = '<option value="">auto from route/stops</option>' + segments
+        .map((s) => `<option value="${s.segmentId}">${s.routeNumber} d${s.direction}: ${s.startStopName} -> ${s.endStopName}</option>`)
+        .join("");
+      const req = payload.analysis?.request || {};
+      const boundary = payload.analysis?.boundaries || {};
+      byId("probeInput").value = toInputDateTime(req.probeTime || payload.serviceDate);
+      byId("commandInput").value = toInputDateTime(boundary.commandTime);
+      updateCommandPreview();
+      ["routeSelect", "segmentSelect", "directionSelect", "probeInput", "commandInput"].forEach((id) => {
+        byId(id).addEventListener("input", updateCommandPreview);
+      });
+    }
+
+    function updateCommandPreview() {
+      const route = byId("routeSelect").value;
+      const segment = byId("segmentSelect").value;
+      const probe = byId("probeInput").value;
+      const command = byId("commandInput").value;
+      const direction = byId("directionSelect").value;
+      const parts = [
+        "BUS_JAM_REPORT_CACHE_FILE=/home/eljah/apps/buscrawl/dashboard-cache/jam-analysis.json",
+        probe ? `BUS_JAM_SERVICE_DATE=${probe.slice(0, 10)}` : "",
+        probe ? `BUS_JAM_PROBE_TIME=${probe}:00` : "",
+        command ? `BUS_JAM_COMMAND_TIME=${command}:00` : "",
+        route ? `BUS_JAM_ROUTE_IDS=${route}` : "",
+        segment ? `BUS_JAM_SEGMENT_IDS='${segment}'` : "",
+        direction ? `BUS_JAM_DIRECTION=${direction}` : "",
+        "java -cp target/classes:target/dependency/* BusJamAnalysisJob analyze"
+      ].filter(Boolean);
+      byId("commandPreview").textContent = parts.join(" \\\n  ");
+    }
+
+    function renderKpis(payload) {
+      const a = payload.analysis || {};
+      const b = a.boundaries || {};
+      const kpis = [
+        ["First stopped point", b.firstStop],
+        ["Jam start", b.jamStart],
+        ["Peak time", b.peakTime],
+        ["Peak stopped vehicles", b.peakStopped],
+        ["Jam end", b.jamEnd],
+        ["Affected length", `${a.affectedLengthMeters || 0} m`],
+        ["Segments", (a.segments || []).length],
+        ["Turnable vehicles", a.turnbackPolicy?.turnableVehicles || 0]
+      ];
+      byId("kpis").innerHTML = kpis.map(([label, value]) => `<div class="kpi"><span class="muted">${label}</span><b>${fmt(value)}</b></div>`).join("");
+    }
+
+    function secondsOfDay(text) {
+      const m = String(text || "00:00:00").match(/(\d\d):(\d\d):(\d\d)/);
+      if (!m) return 0;
+      return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+    }
+
+    function renderGantt(targetId, rows, turnback) {
+      if (!rows?.length) {
+        byId(targetId).innerHTML = '<p class="muted">No episodes in cache.</p>';
+        return;
+      }
+      const starts = rows.map((r) => secondsOfDay(r.startMsk || r.turnbackTime || "00:00:00"));
+      const ends = rows.map((r) => secondsOfDay(r.endMsk || r.startMsk || r.turnbackTime || "00:00:00"));
+      const min = Math.min(...starts);
+      const max = Math.max(...ends, min + 3600);
+      const width = Math.max(1, max - min);
+      byId(targetId).innerHTML = rows.map((r) => {
+        const start = secondsOfDay(turnback ? (r.turnbackTime || r.startMsk) : r.startMsk);
+        const end = secondsOfDay(r.endMsk || r.startMsk);
+        const left = Math.max(0, (start - min) / width * 100);
+        const barWidth = Math.max(0.8, (Math.max(end, start + 60) - start) / width * 100);
+        const cls = turnback ? (r.turnbackDecision === "could_turn" ? "bar turn" : "bar bad") : "bar";
+        const label = `${r.plate || ""} ${r.routeNumber || ""} ${r.startMsk || ""}-${r.endMsk || ""}`;
+        const title = turnback ? `${label}; ${r.turnbackDecision || ""}; turnback ${r.turnbackStopName || "none"} ${r.turnbackTime || ""}` : `${label}; ${r.status || ""}`;
+        return `<div class="gantt-row"><div class="gantt-label" title="${title}">${title}</div><div class="track"><div class="${cls}" style="left:${left}%;width:${barWidth}%"></div></div></div>`;
+      }).join("");
+    }
+
+    function renderQueueChart(rows) {
+      if (!rows?.length) {
+        byId("queueChart").innerHTML = '<p class="muted">No queue count series in cache.</p>';
+        return;
+      }
+      const width = 980;
+      const height = 260;
+      const pad = { left: 48, right: 18, top: 18, bottom: 34 };
+      const maxY = Math.max(1, ...rows.map((r) => Number(r.standingVehicles || 0)));
+      const x = (i) => pad.left + (rows.length <= 1 ? 0 : i / (rows.length - 1) * (width - pad.left - pad.right));
+      const y = (v) => height - pad.bottom - (Number(v || 0) / maxY) * (height - pad.top - pad.bottom);
+      const points = rows.map((r, i) => `${x(i)},${y(r.standingVehicles)}`).join(" ");
+      const area = `${pad.left},${height - pad.bottom} ${points} ${width - pad.right},${height - pad.bottom}`;
+      const ticks = [0, Math.ceil(maxY / 2), maxY];
+      const xTicks = [0, Math.floor((rows.length - 1) / 2), rows.length - 1].filter((v, i, a) => a.indexOf(v) === i);
+      byId("queueChart").innerHTML = `
+        <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Standing vehicles over time">
+          <rect x="0" y="0" width="${width}" height="${height}" rx="16" fill="#fffaf2"></rect>
+          ${ticks.map((t) => `<line x1="${pad.left}" x2="${width - pad.right}" y1="${y(t)}" y2="${y(t)}" stroke="#d8ddd2"></line><text x="10" y="${y(t) + 4}" fill="#65717c" font-size="12">${t}</text>`).join("")}
+          <polygon points="${area}" fill="rgba(201,95,52,0.18)"></polygon>
+          <polyline points="${points}" fill="none" stroke="#c95f34" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"></polyline>
+          ${xTicks.map((i) => `<text x="${x(i)}" y="${height - 10}" text-anchor="middle" fill="#65717c" font-size="12">${rows[i].msk}</text>`).join("")}
+        </svg>`;
+    }
+
+    function renderIntervals(rows) {
+      const header = ["Route", "Stop", "Dir", "Normal min", "Normal avg", "Normal max", "Event min", "Event avg", "Event max", "100%", "75%", "50%", "25%"];
+      const body = (rows || []).slice(0, 600).map((r) => rowHtml([
+        r.routeNumber,
+        `${r.stopName}<br><span class="muted">${r.stopId}</span>`,
+        r.direction,
+        r.normalMinGap,
+        r.normalAvgGap,
+        r.normalMaxGap,
+        r.eventMinGap,
+        r.eventAvgGap,
+        r.eventMaxGap,
+        r.modeledAvgGapTurn100,
+        r.modeledAvgGapTurn75,
+        r.modeledAvgGapTurn50,
+        r.modeledAvgGapTurn25
+      ])).join("");
+      byId("intervalTable").innerHTML = rowHtml(header, true) + body;
+    }
+
+    function renderTurnbacks(rows) {
+      const header = ["Route", "Stop", "Dir", "Paired stop", "Paired dir", "Lat", "Lon"];
+      const body = (rows || []).slice(0, 1000).map((r) => rowHtml([
+        r.routeNumber,
+        `${r.stopName}<br><span class="muted">${r.stopId}</span>`,
+        r.direction,
+        r.pairedStopId,
+        r.pairedDirection,
+        r.latitude,
+        r.longitude
+      ])).join("");
+      byId("turnbackTable").innerHTML = rowHtml(header, true) + body;
+    }
+
+    async function load() {
+      const response = await fetch("./api/jam-analysis", { cache: "no-store" });
+      const payload = await response.json();
+      state.payload = payload;
+      if (payload.status !== "ok") {
+        byId("kpis").innerHTML = `<p class="muted">${payload.message || "No jam analysis cache yet."}</p>`;
+        return;
+      }
+      populateControls(payload);
+      renderKpis(payload);
+      renderGantt("gantt", payload.analysis?.gantt || [], false);
+      renderQueueChart(payload.analysis?.queueCounts || []);
+      renderGantt("turnbackGantt", payload.analysis?.turnbackGantt || [], true);
+      renderIntervals(payload.analysis?.intervals || []);
+      renderTurnbacks(payload.catalog?.turnbacks || []);
+    }
+
+    load().catch((error) => {
+      byId("kpis").innerHTML = `<p class="muted">${error.message}</p>`;
+    });
+  </script>
+</body>
+</html>
