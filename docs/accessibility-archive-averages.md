@@ -145,3 +145,38 @@ corruption rejection. `BusAccessibilityAverageProbe` validates shared geometry a
 records timings/sizes. `bin/check-average-accessibility-ui.cjs` uses Playwright
 through `PLAYWRIGHT_MODULE` and `CHROMIUM_PATH` to check catalog, all times, Russian
 search, controls and mobile overflow.
+
+## Progress and packed historical tiles
+
+`/api/accessibility-averages/progress.json` reads only catalog, source dates,
+publication filenames, current status and the current origin's daily completion
+markers. The result is cached for 15 seconds; the page polls every 30 seconds.
+Published origins require both metadata and ZIP. Current-origin progress counts
+96 calculation slices per source day; reaching 100% is not publication until
+the rendering stage has completed. This needs no restart of the calculation JVM.
+
+`bin/pack-accessibility-tiles.py` migrates the old daily and aggregate PNG trees
+to ZIP_STORED archives under `dashboard-cache/tiles/.packed`. Daily archives are
+per origin/date, aggregate archives per origin/month or origin/year. Original
+URLs remain unchanged. `PackedTileStore` reads individual ZIP entries with a
+bounded 16-archive index cache; unpacked files remain the fallback.
+
+The migration requires the old map/aggregate producers to remain stopped. It
+persists a plan and receipts under `/home/eljah/data/buscrawl/png-packing`, uses
+a process lock, preserves a 20 GiB reserve and publishes each archive only after
+SHA-256 verification and fsync. Before deleting originals it verifies sample
+tiles through HTTP, then checks every remaining original against the manifest.
+An interrupted deletion resumes from the immutable published archive. Only empty
+source directories are removed; unexpected or changed files stop the migration.
+`buscrawl-png-packing.service` is reboot-resumable and runs at low CPU/I/O priority.
+Inspect `png-packing/status.json` and the service journal for progress.
+
+The new average job does not read old PNGs and is unaffected. Existing offline
+render/aggregate/recovery scripts that read original tile paths are NOT ZIP-aware;
+do not re-enable those archive-mode-disabled producers without adapting their
+input/completeness checks (or restoring the required archive entries first).
+The web reader supports both storage layouts, including all five daily modes.
+
+Tests: `PackedTilesAndProgressCheck`, `bin/check-packed-tile-migration.py` (Linux,
+isolated fixture; tests interrupted deletion and restart), and the Playwright
+average-page check. The deployment script restarts only the dashboard JVM.

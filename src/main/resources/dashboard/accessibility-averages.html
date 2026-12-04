@@ -39,4 +39,4 @@ Promise.all([fetch('./api/accessibility-averages/catalog.json').then(r=>{if(!r.o
 fetch('./api/accessibility-averages/coverage.json').then(r=>r.ok?r.json():null).then(c=>{if(c)$('coverage').textContent=`Дней с пригодными поездками: ${c.includedDates.length}. Даты raw без восстановимых поездок (не включены в среднее): ${c.excludedDates.map(d=>d.date).join(', ')||'нет'}.`;}).catch(()=>{});
 // Match the existing normalized green/yellow/red palette.
 $('legend').style.background='linear-gradient(to right,rgb(24,134,75) 0%,rgb(213,200,61) 34%,rgb(217,92,43) 68%,rgb(125,33,52) 100%)';
-</script></html>
+</script><script src="./accessibility-progress.js?v=1"></script></html>

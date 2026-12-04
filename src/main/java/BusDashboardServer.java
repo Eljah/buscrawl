@@ -1607,12 +1607,21 @@ public class BusDashboardServer {
         }
 
         Path tilePath = tileRoot.resolve(suffix).normalize();
-        if (!tilePath.startsWith(tileRoot) || !Files.isRegularFile(tilePath)) {
+        if (!tilePath.startsWith(tileRoot)) {
             writeResponse(exchange, 404, "text/plain; charset=utf-8", "Tile not found\n".getBytes(StandardCharsets.UTF_8));
             return;
         }
-
-        byte[] body = Files.readAllBytes(tilePath);
+        byte[] body;
+        try { body = PackedTileStore.read(tileRoot, suffix); }
+        catch (IOException e) {
+            System.err.println("Packed tile read failed: " + suffix + ": " + e.getMessage());
+            body = null;
+        }
+        if (body == null && Files.isRegularFile(tilePath)) body = Files.readAllBytes(tilePath);
+        if (body == null) {
+            writeResponse(exchange, 404, "text/plain; charset=utf-8", "Tile not found\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         exchange.getResponseHeaders().set("Content-Type", "image/png");
         exchange.getResponseHeaders().set("Cache-Control", "public, max-age=86400");
         exchange.sendResponseHeaders(200, body.length);

@@ -1,0 +1,24 @@
+[Unit]
+Description=Lossless verified accessibility PNG archive migration
+After=buscrawl-dashboard.service
+Requires=buscrawl-dashboard.service
+StartLimitIntervalSec=7200
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=eljah
+WorkingDirectory=/home/eljah/apps/buscrawl
+ExecStart=/usr/bin/python3 -u bin/pack-accessibility-tiles.py
+Restart=on-failure
+RestartSec=900
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=512M
+NoNewPrivileges=true
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

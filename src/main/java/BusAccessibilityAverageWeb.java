@@ -9,6 +9,11 @@ public final class BusAccessibilityAverageWeb {
             "/home/eljah/data/buscrawl/accessibility-averages"));
 
     static void register(HttpServer server) {
+        server.createContext("/accessibility-progress.js", exchange -> {
+            try (InputStream in = BusAccessibilityAverageWeb.class.getResourceAsStream("/dashboard/accessibility-progress.js")) {
+                send(exchange, in == null ? 404 : 200, "application/javascript; charset=utf-8", in == null ? new byte[0] : in.readAllBytes());
+            }
+        });
         server.createContext("/accessibility-averages", exchange -> {
             try (InputStream in = BusAccessibilityAverageWeb.class.getResourceAsStream("/dashboard/accessibility-averages.html")) {
                 send(exchange, in == null ? 404 : 200, "text/html; charset=utf-8", in == null ? new byte[0] : in.readAllBytes());
@@ -16,6 +21,12 @@ public final class BusAccessibilityAverageWeb {
         });
         server.createContext("/api/accessibility-averages/", exchange -> {
             String path = exchange.getRequestURI().getPath().substring("/api/accessibility-averages/".length());
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            if (path.equals("progress.json")) {
+                try { send(exchange, 200, "application/json; charset=utf-8", AccessibilityProgress.read(ROOT)); }
+                catch (IOException e) { send(exchange, 503, "application/json", "{}".getBytes()); }
+                return;
+            }
             if (!path.matches("(catalog|status|capacity|coverage|stop-[0-9]+)\\.json")) {
                 send(exchange, 400, "application/json", "{}".getBytes()); return;
             }
