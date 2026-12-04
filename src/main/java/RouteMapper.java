@@ -8,9 +8,12 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
 public class RouteMapper {
     private static final int ROUTE_NAME_INDEX = 1;
+    private static final int ACTIVE_INDEX = 0;
+    private static final int PLACE_ID_INDEX = 6;
     private static final int TRANSPORT_TYPE_INDEX = 5;
     private static final int TTYPE_TROLLEYBUS = 1;
     private static final int TTYPE_TRAM = 2;
@@ -37,6 +40,25 @@ public class RouteMapper {
 
     public String getRealRouteNumber(String internalRouteId) {
         return getDisplayRouteNumber(internalRouteId, internalRouteId);
+    }
+
+    public boolean hasRoute(String internalRouteId) {
+        return routeData.has(internalRouteId);
+    }
+
+    public boolean isActiveRouteForPlaceAndTransportTypes(
+            String internalRouteId,
+            int placeId,
+            Set<Integer> transportTypes
+    ) {
+        JSONArray entry = routeData.optJSONArray(internalRouteId);
+        if (entry == null) {
+            return false;
+        }
+        boolean active = entry.optBoolean(ACTIVE_INDEX, false);
+        int routePlaceId = entry.optInt(PLACE_ID_INDEX, -1);
+        int transportType = entry.optInt(TRANSPORT_TYPE_INDEX, -1);
+        return active && routePlaceId == placeId && transportTypes.contains(transportType);
     }
 
     public String getDisplayRouteNumber(String internalRouteId, String fallbackRouteNumber) {
@@ -67,6 +89,28 @@ public class RouteMapper {
             }
         }
         return uniqueRoutes;
+    }
+
+    public List<String> getActiveInternalRouteIdsForPlace(int placeId) {
+        return getActiveInternalRouteIdsForPlaceAndTransportTypes(placeId, Set.of(0, 1, 2));
+    }
+
+    public List<String> getActiveInternalRouteIdsForPlaceAndTransportTypes(int placeId, Set<Integer> transportTypes) {
+        List<String> routeIds = new ArrayList<>();
+        for (String internalRouteId : routeData.keySet()) {
+            JSONArray entry = routeData.optJSONArray(internalRouteId);
+            if (entry == null) {
+                continue;
+            }
+            boolean active = entry.optBoolean(ACTIVE_INDEX, false);
+            int routePlaceId = entry.optInt(PLACE_ID_INDEX, -1);
+            int transportType = entry.optInt(TRANSPORT_TYPE_INDEX, -1);
+            if (active && routePlaceId == placeId && transportTypes.contains(transportType)) {
+                routeIds.add(internalRouteId);
+            }
+        }
+        routeIds.sort(Comparator.comparing(id -> routeSortKey(getDisplayRouteNumber(id, id))));
+        return routeIds;
     }
 
     public static String formatRouteNumber(String baseRouteNumber, int transportType) {

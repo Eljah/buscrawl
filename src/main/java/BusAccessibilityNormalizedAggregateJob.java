@@ -46,6 +46,10 @@ public class BusAccessibilityNormalizedAggregateJob {
             "BUS_ACCESSIBILITY_AGGREGATE_MONTH",
             YearMonth.from(LocalDate.now(CITY_ZONE).minusMonths(1)).toString()
     ));
+    private static final boolean SKIP_IF_COMPLETE = Boolean.parseBoolean(System.getenv().getOrDefault(
+            "BUS_ACCESSIBILITY_AGGREGATE_SKIP_IF_COMPLETE",
+            "true"
+    ));
 
     public static void main(String[] args) throws Exception {
         Files.createDirectories(OUTPUT_DIR);
@@ -58,18 +62,23 @@ public class BusAccessibilityNormalizedAggregateJob {
                     .collect(Collectors.toList());
         }
         int origins = 0;
+        int skippedOrigins = 0;
         int aggregateSnapshots = 0;
         for (Path originFile : originFiles) {
             OriginResult result = processOrigin(originFile);
             if (result != null) {
                 origins++;
+                if (result.skipped) {
+                    skippedOrigins++;
+                }
                 aggregateSnapshots += result.snapshotCount;
             }
         }
         System.out.printf(
                 Locale.ROOT,
-                "BusAccessibilityNormalizedAggregateJob: processed origins=%d aggregateSnapshots=%d month=%s output=%s%n",
+                "BusAccessibilityNormalizedAggregateJob: processed origins=%d skippedOrigins=%d aggregateSnapshots=%d month=%s output=%s%n",
                 origins,
+                skippedOrigins,
                 aggregateSnapshots,
                 TARGET_MONTH,
                 OUTPUT_DIR
@@ -86,17 +95,48 @@ public class BusAccessibilityNormalizedAggregateJob {
             return null;
         }
         String tileUrlPrefix = stringValue(payload.get("tileUrlPrefix"), "");
+        Map<String, List<Map<String, Object>>> monthGroups = monthlyGroups(snapshots);
+        if (monthGroups.isEmpty()) {
+            return null;
+        }
+        Path outputJson = OUTPUT_DIR.resolve(slug + ".json");
+        if (SKIP_IF_COMPLETE && monthAggregateComplete(outputJson, monthGroups.keySet())) {
+            System.out.printf(
+                    Locale.ROOT,
+                    "BusAccessibilityNormalizedAggregateJob: skipped origin=%s month=%s: aggregate already complete%n",
+                    slug,
+                    TARGET_MONTH
+            );
+            return new OriginResult(monthGroups.size(), true);
+        }
+
+        List<Map<String, Object>> existingAggregateSnapshots = readExistingAggregateSnapshots(outputJson);
         List<AggregateSnapshot> aggregateSnapshots = new ArrayList<>();
-        aggregateSnapshots.addAll(buildMonthlySnapshots(slug, tileUrlPrefix, snapshots));
+        aggregateSnapshots.addAll(buildMonthlySnapshots(slug, tileUrlPrefix, monthGroups));
         aggregateSnapshots.addAll(buildYearSnapshots(slug, TARGET_MONTH.getYear()));
         if (aggregateSnapshots.isEmpty()) {
             return null;
         }
-        aggregateSnapshots.sort(Comparator
-                .comparing((AggregateSnapshot snapshot) -> snapshot.type)
-                .thenComparing(snapshot -> snapshot.periodKey)
-                .thenComparingInt(snapshot -> snapshot.weekdayIso)
-                .thenComparing(snapshot -> snapshot.departureTime));
+        List<Map<String, Object>> mergedAggregateSnapshots = new ArrayList<>();
+        for (Map<String, Object> snapshot : existingAggregateSnapshots) {
+            String type = stringValue(snapshot.get("type"), "");
+            String periodKey = stringValue(snapshot.get("periodKey"), "");
+            if ("monthWeekday".equals(type) && TARGET_MONTH.toString().equals(periodKey)) {
+                continue;
+            }
+            if ("yearWeekday".equals(type) && String.valueOf(TARGET_MONTH.getYear()).equals(periodKey)) {
+                continue;
+            }
+            mergedAggregateSnapshots.add(snapshot);
+        }
+        aggregateSnapshots.stream()
+                .map(AggregateSnapshot::toPayload)
+                .forEach(mergedAggregateSnapshots::add);
+        mergedAggregateSnapshots.sort(Comparator
+                .comparing((Map<String, Object> snapshot) -> stringValue(snapshot.get("type"), ""))
+                .thenComparing(snapshot -> stringValue(snapshot.get("periodKey"), ""))
+                .thenComparingInt(snapshot -> intValue(snapshot.get("weekdayIso"), 0))
+                .thenComparing(snapshot -> stringValue(snapshot.get("departureTime"), "")));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", "ok");
         out.put("updatedAt", java.time.Instant.now().toString());
@@ -107,16 +147,12 @@ public class BusAccessibilityNormalizedAggregateJob {
         out.put("overlayTileMaxZoom", payload.get("overlayTileMaxZoom"));
         out.put("totalNormalizedColorMinMinutes", payload.getOrDefault("totalNormalizedColorMinMinutes", 0));
         out.put("totalNormalizedColorMaxMinutes", payload.getOrDefault("totalNormalizedColorMaxMinutes", 800));
-        out.put("aggregateSnapshots", aggregateSnapshots.stream().map(AggregateSnapshot::toPayload).collect(Collectors.toList()));
-        writeJsonAtomic(OUTPUT_DIR.resolve(slug + ".json"), out);
-        return new OriginResult(aggregateSnapshots.size());
+        out.put("aggregateSnapshots", mergedAggregateSnapshots);
+        writeJsonAtomic(outputJson, out);
+        return new OriginResult(aggregateSnapshots.size(), false);
     }
 
-    private static List<AggregateSnapshot> buildMonthlySnapshots(
-            String slug,
-            String tileUrlPrefix,
-            List<Map<String, Object>> snapshots
-    ) throws Exception {
+    private static Map<String, List<Map<String, Object>>> monthlyGroups(List<Map<String, Object>> snapshots) {
         Map<String, List<Map<String, Object>>> groups = new LinkedHashMap<>();
         for (Map<String, Object> snapshot : snapshots) {
             String serviceDateText = stringValue(snapshot.get("serviceDate"), "");
@@ -132,6 +168,14 @@ public class BusAccessibilityNormalizedAggregateJob {
             int weekdayIso = serviceDate.getDayOfWeek().getValue();
             groups.computeIfAbsent(weekdayIso + "|" + departureTime, ignored -> new ArrayList<>()).add(snapshot);
         }
+        return groups;
+    }
+
+    private static List<AggregateSnapshot> buildMonthlySnapshots(
+            String slug,
+            String tileUrlPrefix,
+            Map<String, List<Map<String, Object>>> groups
+    ) throws Exception {
         List<AggregateSnapshot> result = new ArrayList<>();
         for (Map.Entry<String, List<Map<String, Object>>> entry : groups.entrySet()) {
             String[] parts = entry.getKey().split("\\|", -1);
@@ -165,6 +209,43 @@ public class BusAccessibilityNormalizedAggregateJob {
             }
         }
         return result;
+    }
+
+    private static boolean monthAggregateComplete(Path outputJson, Set<String> expectedKeys) {
+        if (expectedKeys.isEmpty()) {
+            return true;
+        }
+        if (!Files.isRegularFile(outputJson)) {
+            return false;
+        }
+        Set<String> actualKeys = new TreeSet<>();
+        for (Map<String, Object> snapshot : readExistingAggregateSnapshots(outputJson)) {
+            if (!"monthWeekday".equals(stringValue(snapshot.get("type"), ""))) {
+                continue;
+            }
+            if (!TARGET_MONTH.toString().equals(stringValue(snapshot.get("periodKey"), ""))) {
+                continue;
+            }
+            int tileCount = intValue(snapshot.get("tileCount"), 0);
+            if (tileCount <= 0) {
+                continue;
+            }
+            actualKeys.add(intValue(snapshot.get("weekdayIso"), 0) + "|" + stringValue(snapshot.get("departureTime"), ""));
+        }
+        return actualKeys.containsAll(expectedKeys);
+    }
+
+    private static List<Map<String, Object>> readExistingAggregateSnapshots(Path outputJson) {
+        if (!Files.isRegularFile(outputJson)) {
+            return List.of();
+        }
+        try {
+            Map<String, Object> existing = MAPPER.readValue(outputJson.toFile(), new TypeReference<>() {
+            });
+            return asList(existing.get("aggregateSnapshots"));
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 
     private static List<AggregateSnapshot> buildYearSnapshots(String slug, int year) throws Exception {
@@ -413,15 +494,31 @@ public class BusAccessibilityNormalizedAggregateJob {
         return value == null ? fallback : String.valueOf(value);
     }
 
+    private static int intValue(Object value, int fallback) {
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            return Integer.parseInt(String.valueOf(value));
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
     private static String stripJson(String name) {
         return name.endsWith(".json") ? name.substring(0, name.length() - 5) : name;
     }
 
     private static final class OriginResult {
         private final int snapshotCount;
+        private final boolean skipped;
 
-        private OriginResult(int snapshotCount) {
+        private OriginResult(int snapshotCount, boolean skipped) {
             this.snapshotCount = snapshotCount;
+            this.skipped = skipped;
         }
     }
 

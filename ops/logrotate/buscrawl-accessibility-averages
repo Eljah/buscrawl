@@ -1,0 +1,9 @@
+/home/eljah/apps/buscrawl/logs/accessibility-averages.log {
+    su eljah eljah
+    size 50M
+    rotate 4
+    compress
+    copytruncate
+    missingok
+    notifempty
+}

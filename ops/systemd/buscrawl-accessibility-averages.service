@@ -1,0 +1,25 @@
+[Unit]
+Description=Buscrawl sequential archive weekday/weekend accessibility maps
+After=network-online.target
+StartLimitIntervalSec=7200
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=eljah
+WorkingDirectory=/home/eljah/apps/buscrawl
+ExecStart=/bin/bash /home/eljah/apps/buscrawl/bin/run-accessibility-averages.sh
+Restart=on-failure
+RestartSec=900
+KillMode=control-group
+TimeoutStopSec=90
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=300%
+MemoryMax=12G
+StandardOutput=append:/home/eljah/apps/buscrawl/logs/accessibility-averages.log
+StandardError=append:/home/eljah/apps/buscrawl/logs/accessibility-averages.log
+
+[Install]
+WantedBy=multi-user.target

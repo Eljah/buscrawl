@@ -59,6 +59,76 @@ import static org.apache.spark.sql.functions.col;
 import static org.apache.spark.sql.functions.min;
 
 public class BusAccessibilityMapCacheJob {
+    /** Shared geometry with the archive mean job; no daily images or contours. */
+    public static final class ArchiveGeometry {
+        private final PrimitiveWalkCache walk;
+        private final RenderCache render;
+        private final Map<String, StopPoint> stops;
+
+        public ArchiveGeometry(Path walkFile, Path renderFile) throws Exception {
+            walk = readWalkCache(walkFile).primitive;
+            render = readRenderCache(renderFile);
+            stops = loadStopsById();
+            if (walk == null || walk.segmentCount != render.segmentCount)
+                throw new IllegalStateException("Incompatible primitive walk/render caches");
+        }
+
+        public int segmentCount() { return walk.segmentCount; }
+        public int tileCount() { return (int) render.tiles.stream()
+                .filter(t -> t.zoom >= MIN_ZOOM && t.zoom <= OVERLAY_MAX_ZOOM).count(); }
+
+        public void verifyAgainstDaily(Map<String, Integer> transport) {
+            List<StopTime> times = new ArrayList<>();
+            transport.forEach((id, seconds) -> {
+                StopPoint s = stops.get(id);
+                if (s != null) times.add(new StopTime(id, s.stopName, s.lat, s.lon, seconds));
+            });
+            double[] actual = totalSeconds(transport);
+            List<AccessibleSegment> original = buildAccessibilitySegments(walk, expandStopTimesToSameNameClusters(times, stops));
+            int reachable = 0;
+            for (double v : actual) if (Double.isFinite(v)) reachable++;
+            if (reachable != original.size()) throw new IllegalStateException("Daily/average reachability differs");
+            for (AccessibleSegment s : original)
+                if (Math.abs(actual[s.segmentIndex] - s.totalMinutes * 60) > .00001)
+                    throw new IllegalStateException("Daily/average time differs for segment " + s.segmentIndex);
+        }
+
+        public double[] totalSeconds(Map<String, Integer> transport) {
+            List<StopTime> times = new ArrayList<>();
+            transport.forEach((id, seconds) -> {
+                StopPoint stop = stops.get(id);
+                if (stop != null) times.add(new StopTime(id, stop.stopName, stop.lat, stop.lon, seconds));
+            });
+            double[] byStop = new double[walk.stopIds.length];
+            Arrays.fill(byStop, Double.POSITIVE_INFINITY);
+            for (StopTime stop : expandStopTimesToSameNameClusters(times, stops)) {
+                Integer index = walk.stopIndexById.get(stop.stopId);
+                if (index != null) byStop[index] = stop.transportSeconds;
+            }
+            double[] seconds = new double[walk.segmentCount];
+            Arrays.fill(seconds, Double.POSITIVE_INFINITY);
+            for (int s = 0; s < seconds.length; s++) {
+                for (int c = walk.candidateOffsets[s]; c < walk.candidateOffsets[s + 1]; c++) {
+                    seconds[s] = Math.min(seconds[s], byStop[walk.candidateStopIndexes[c]]
+                            + walk.candidateWalkMeters[c] / WALK_SPEED_MPS);
+                }
+            }
+            return seconds;
+        }
+
+        public void writeTiles(java.util.zip.ZipOutputStream zip, String prefix, double[] minutes) throws Exception {
+            ColorScale scale = new ColorScale(ColorMetric.TOTAL_NORMALIZED, 0, 800);
+            for (CachedTile tile : render.tiles) {
+                if (tile.zoom < MIN_ZOOM || tile.zoom > OVERLAY_MAX_ZOOM) continue;
+                BufferedImage image = renderTileCommands(tile, minutes, scale);
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                if (!ImageIO.write(image, "png", bytes)) throw new IllegalStateException("PNG writer missing");
+                zip.putNextEntry(new java.util.zip.ZipEntry(prefix + "/" + tile.key + ".png"));
+                zip.write(bytes.toByteArray());
+                zip.closeEntry();
+            }
+        }
+    }
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int WALK_CACHE_MAGIC = 0x42415731; // BAW1
     private static final int WALK_CACHE_VERSION = 1;

@@ -15,5 +15,11 @@ export BUS_NAVI_MAX_LAT=${BUS_NAVI_MAX_LAT:-56.05}
 export BUS_NAVI_MIN_LON=${BUS_NAVI_MIN_LON:-48.75}
 export BUS_NAVI_MAX_LON=${BUS_NAVI_MAX_LON:-49.55}
 export BUS_NAVI_MAX_SOURCE_LAG_SECONDS=${BUS_NAVI_MAX_SOURCE_LAG_SECONDS:-900}
+export ROUTES_JSON_PATH=${ROUTES_JSON_PATH:-/home/eljah/apps/buscrawl/src/main/resources/routes.json}
+export BUS_BUSTI_FALLBACK_ENABLED=${BUS_BUSTI_FALLBACK_ENABLED:-true}
+export BUS_BUSTI_URL=${BUS_BUSTI_URL:-https://ru.busti.me}
+export BUS_BUSTI_PLACE_ID=${BUS_BUSTI_PLACE_ID:-10}
+export BUS_BUSTI_PLACE_SLUG=${BUS_BUSTI_PLACE_SLUG:-kazan}
+export BUS_BUSTI_FOLLOW_BUS_AMOUNTS=${BUS_BUSTI_FOLLOW_BUS_AMOUNTS:-false}
 
 exec /usr/bin/java -cp "target/classes:target/dependency/*" BusNaviRealtimeClient

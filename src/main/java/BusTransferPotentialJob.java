@@ -49,6 +49,54 @@ import static org.apache.spark.sql.functions.round;
 import static org.apache.spark.sql.functions.sum;
 
 public class BusTransferPotentialJob {
+    /** Read-only entry point for archive maps; uses the production journey search. */
+    public static final class ArchiveSearch {
+        private final StaticGraphCache staticGraph;
+        private final Path staticRoot;
+        private final int maxTransfers;
+        private Map<String, List<Event>> byStop;
+        private SearchIndex index;
+
+        public ArchiveSearch(Path staticRoot, int maxTransfers) throws Exception {
+            this.staticRoot = staticRoot;
+            this.maxTransfers = maxTransfers;
+            this.staticGraph = StaticGraphCache.load(staticRoot, maxTransfers);
+        }
+
+        public int loadDay(SparkSession spark, Path partition, ZoneId zone) {
+            List<Event> events = new ArrayList<>();
+            for (Row row : spark.read().option("basePath", partition.getParent().toString()).parquet(partition.toString())
+                    .filter(col("travelDurationSeconds").gt(0))
+                    .filter(col("startExitedStopAt").isNotNull())
+                    .filter(col("endEnteredStopAt").isNotNull()).collectAsList()) {
+                Event event = Event.fromRow(row, zone);
+                if (event != null) events.add(event);
+            }
+            byStop = events.stream().collect(Collectors.groupingBy(e -> e.startStopId));
+            for (List<Event> list : byStop.values()) list.sort(Comparator
+                    .comparingInt((Event e) -> e.departureSecond)
+                    .thenComparingInt(e -> e.arrivalSecond)
+                    .thenComparing(e -> e.routeNumber).thenComparing(e -> e.plate));
+            index = SearchIndex.from(events, byStop);
+            return events.size();
+        }
+
+        public Map<String, Integer> bestTimes(List<String> origins, int second) {
+            Map<String, Integer> result = new HashMap<>();
+            for (String origin : origins) {
+                // Origins without a precomputed static file must still be searched.
+                boolean cached = Files.isRegularFile(staticRoot.resolve("paths-max-transfers-"
+                        + maxTransfers + "-by-origin").resolve(origin + ".bin"));
+                Map<String, StateNode> best = findBestJourneys(origin, second, byStop, index,
+                        Integer.parseInt(System.getenv().getOrDefault("BUS_TRANSFER_MAX_RIDES", "10")), 120, 6,
+                        cached ? SearchMode.STATIC_GRAPH_CACHE : SearchMode.ROUTE_NETWORK,
+                        staticGraph, true, 150, null);
+                best.forEach((id, node) -> result.merge(id, node.arrivalSecond - second, Math::min));
+                result.put(origin, 0);
+            }
+            return result;
+        }
+    }
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int STATIC_GRAPH_BINARY_MAGIC = 0x42534731; // BSG1
     private static final int STATIC_GRAPH_BINARY_VERSION = 1;

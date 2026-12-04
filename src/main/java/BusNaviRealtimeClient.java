@@ -63,6 +63,19 @@ public class BusNaviRealtimeClient {
                 System.getenv().getOrDefault("BUS_NAVI_SYS_ID", "kazan"),
                 routeMap
         );
+        boolean bustiFallbackEnabled = Boolean.parseBoolean(System.getenv().getOrDefault(
+                "BUS_BUSTI_FALLBACK_ENABLED",
+                "true"
+        ));
+        BustiFallbackRealtimeClient bustiFallback = null;
+        if (bustiFallbackEnabled) {
+            RouteMapper routeMapper = new RouteMapper(System.getenv("ROUTES_JSON_PATH"));
+            bustiFallback = new BustiFallbackRealtimeClient(
+                    System.getenv().getOrDefault("BUS_BUSTI_URL", "https://ru.busti.me"),
+                    routeMapper,
+                    rawSpool
+            );
+        }
 
         double minLat = Double.parseDouble(System.getenv().getOrDefault("BUS_NAVI_MIN_LAT", "55.55"));
         double maxLat = Double.parseDouble(System.getenv().getOrDefault("BUS_NAVI_MAX_LAT", "56.05"));
@@ -104,6 +117,7 @@ public class BusNaviRealtimeClient {
                 failureBackoffMaxMillis,
                 routeMap.size()
         );
+        System.out.println("Busti fallback enabled: " + bustiFallbackEnabled);
 
         long pollCount = 0L;
         long consecutiveFailures = 0L;
@@ -116,22 +130,27 @@ public class BusNaviRealtimeClient {
                 }
                 PollStats stats = client.pollUnits(rawSpool, minLat, maxLat, minLon, maxLon, maxSourceLagSeconds);
                 pollCount++;
+                updateBustiFallback(bustiFallback, stats.written == 0 && stats.units == 0,
+                        "Navi returned zero units");
                 if (pollCount == 1L || pollCount % 20L == 0L || stats.unknownRoutes > 0L || stats.errors > 0L) {
                     System.out.printf(
                             Locale.ROOT,
-                            "Navi poll #%d: units=%d written=%d skippedUnknownRoute=%d skippedStale=%d errors=%d sid=%s%n",
+                            "Navi poll #%d: units=%d written=%d skippedUnknownRoute=%d skippedStale=%d errors=%d sid=%s bustiFallback=%s busti=%s%n",
                             pollCount,
                             stats.units,
                             stats.written,
                             stats.unknownRoutes,
                             stats.stale,
                             stats.errors,
-                            client.sid
+                            client.sid,
+                            bustiFallback != null && bustiFallback.isRunning(),
+                            bustiFallback == null ? "disabled" : bustiFallback.diagnostics()
                     );
                 }
                 consecutiveFailures = 0L;
             } catch (Exception e) {
                 consecutiveFailures++;
+                updateBustiFallback(bustiFallback, true, "Navi poll failed: " + e.getMessage());
                 boolean resetSession = shouldResetSession(e);
                 if (resetSession) {
                     client.sid = null;
@@ -151,6 +170,28 @@ public class BusNaviRealtimeClient {
             }
             long elapsed = System.currentTimeMillis() - started;
             Thread.sleep(Math.max(1_000L, sleepMillis - elapsed));
+        }
+    }
+
+    private static void updateBustiFallback(
+            BustiFallbackRealtimeClient bustiFallback,
+            boolean shouldRun,
+            String reason
+    ) {
+        if (bustiFallback == null) {
+            return;
+        }
+        try {
+            if (shouldRun && !bustiFallback.isRunning()) {
+                System.out.println("Starting Busti fallback: " + reason);
+                bustiFallback.start();
+            } else if (!shouldRun && bustiFallback.isRunning()) {
+                System.out.println("Stopping Busti fallback: Navi data recovered");
+                bustiFallback.stop();
+            }
+        } catch (Exception e) {
+            System.err.println("Failed to update Busti fallback: " + e.getMessage());
+            e.printStackTrace(System.err);
         }
     }
 

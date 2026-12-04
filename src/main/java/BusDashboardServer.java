@@ -235,6 +235,7 @@ public class BusDashboardServer {
         server.createContext("/api/rubberiness-details", this::handleRubberinessDetailsRequest);
         server.createContext("/api/speed-map", exchange -> writeResponse(exchange, 200, "application/json; charset=utf-8", cachedSpeedMapJson.get()));
         server.createContext("/api/accessibility-map", this::handleAccessibilityMapRequest);
+        BusAccessibilityAverageWeb.register(server);
         server.createContext("/api/jam-analysis", exchange -> writeResponse(exchange, 200, "application/json; charset=utf-8", cachedJamAnalysisJson.get()));
         server.createContext("/api/accessibility-map-index", this::handleAccessibilityMapIndexRequest);
         server.createContext("/api/accessibility-origins-config", this::handleAccessibilityOriginConfigRequest);
@@ -1294,6 +1295,24 @@ public class BusDashboardServer {
             }
         } catch (Exception ignored) {
             return result;
+        }
+        return result;
+    }
+
+    public static List<Map<String, Object>> archiveOriginCatalog() {
+        List<Map<String, Object>> stops = RouteTopology.load(System.getenv().getOrDefault("BUS_ROUTE_TOPOLOGY_FILE", "")).buildStops();
+        Map<String, Map<String, Object>> byId = new HashMap<>();
+        for (Map<String, Object> stop : stops) byId.put(String.valueOf(stop.get("stopId")), stop);
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (StopCluster cluster : buildStopClusters(stops, accessibilityStopClusterRadiusMeters())) {
+            double lat = 0, lon = 0;
+            for (String id : cluster.stopIds) {
+                lat += ((Number) byId.get(id).get("latitude")).doubleValue();
+                lon += ((Number) byId.get(id).get("longitude")).doubleValue();
+            }
+            result.add(new LinkedHashMap<>(Map.of("slug", "stop-" + cluster.stopIds.get(0),
+                    "label", cluster.label, "stopIds", cluster.stopIds,
+                    "latitude", lat / cluster.stopIds.size(), "longitude", lon / cluster.stopIds.size())));
         }
         return result;
     }
