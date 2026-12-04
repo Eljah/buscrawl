@@ -10,7 +10,7 @@
 <h1>Усредненные карты доступности</h1>
 <div class="controls"><label>Поиск остановки<input id="search" type="search" placeholder="Название или ID"></label><label>Остановка<select id="origin"></select></label><label>Тип дня<select id="kind"><option value="weekday">Будний день (пн–пт)</option><option value="weekend">Выходной день (сб–вс)</option></select></label><label>Отправление<select id="time"></select></label></div>
 <p id="status" role="status">Загрузка каталога…</p>
-<div id="map"><canvas id="canvas"></canvas><div class="zoom"><button id="plus" aria-label="Приблизить">+</button><button id="minus" aria-label="Отдалить">−</button></div><div id="hover">Выберите остановку на карте</div></div>
+<div id="map"><canvas id="canvas"></canvas><div class="zoom"><button id="plus" aria-label="Приблизить">+</button><button id="minus" aria-label="Отдалить">−</button></div><div id="hover" style="pointer-events:none">Наведите курсор на цвет карты</div></div>
 <div id="legend"></div><div class="ticks"><span>0 мин</span><span>200</span><span>400</span><span>600</span><span>800+ мин</span></div>
 <p class="note">Среднее минимальное время: ожидание, транспорт, пересадки и пеший путь по улицам. Сначала выбирается лучший путь в каждый день, затем усредняется время. Дни без наблюдений не считаются нулевым временем; недостижимые точки исключаются из среднего. Одинаковые названия в пределах 180 м объединены, встречные остановки учитываются вместе. Ночные отправления включают ожидание утреннего транспорта в пределах тех же суток.</p>
 <p id="source" class="note"></p><p id="coverage" class="note"></p><p id="job" class="note"></p></main>
@@ -19,11 +19,46 @@
 const $=id=>document.getElementById(id), ctx=$('canvas').getContext('2d');
 let origins=[], selected=null, metadata=null, config=null, generation=0, zoom=11, center={lat:55.8,lon:49.1}, drag=null, moved=false;
 const images=new Map();
+let hoverPoint=null;
+const hoverPixels=new WeakMap();
+const hoverCanvas=document.createElement('canvas');
+hoverCanvas.width=hoverCanvas.height=256;
+const hoverContext=hoverCanvas.getContext('2d',{willReadFrequently:true});
+const hoverPalette=Array.from({length:255},(_,i)=>{
+  const n=i/254;
+  const [a,b,t]=n<.34?[[24,134,75],[213,200,61],n/.34]:n<.68?[[213,200,61],[217,92,43],(n-.34)/.34]:[[217,92,43],[125,33,52],(n-.68)/.32];
+  return a.map((v,k)=>Math.round(v+(b[k]-v)*t));
+});
+function updateHover(){
+  const label=$('hover');
+  if(!hoverPoint){label.textContent='Наведите курсор на цвет карты';return;}
+  if(!metadata||!selected){label.textContent='Карта этой остановки еще не готова';return;}
+  const canvas=$('canvas'),rect=canvas.getBoundingClientRect();
+  const x=(hoverPoint.x-rect.left)*canvas.width/rect.width,y=(hoverPoint.y-rect.top)*canvas.height/rect.height;
+  if(x<0||y<0||x>=canvas.width||y>=canvas.height){label.textContent='Наведите курсор на цвет карты';return;}
+  const z=Math.min(11,Math.max(10,zoom)),scale=2**(zoom-z),c=pixel(center.lat,center.lon,z);
+  const wx=c.x+(x-canvas.width/2)/scale,wy=c.y+(y-canvas.height/2)/scale;
+  const tx=Math.floor(wx/256),ty=Math.floor(wy/256);
+  const url=`./average-tiles/${selected.slug}/${$('kind').value}/${$('time').value}/${z}/${tx}/${ty}.png`;
+  const im=images.get(url);
+  if(!im||!im.complete){label.textContent='Тайл загружается…';return;}
+  if(!im.naturalWidth){label.textContent='Тайл недоступен';return;}
+  try{
+    // Sample the original transparent tile, not the basemap or stop markers.
+    let data=hoverPixels.get(im);
+    if(!data){hoverContext.clearRect(0,0,256,256);hoverContext.drawImage(im,0,0,256,256);data=hoverContext.getImageData(0,0,256,256).data;hoverPixels.set(im,data);}
+    const offset=(Math.floor(wy-ty*256)*256+Math.floor(wx-tx*256))*4;
+    if(data[offset+3]<10){label.textContent='Нет данных в этой точке';return;}
+    let best=0,distance=Infinity;
+    hoverPalette.forEach((rgb,i)=>{const d=rgb.reduce((sum,v,k)=>sum+(v-data[offset+k])**2,0);if(d<distance){distance=d;best=i;}});
+    label.textContent=best===254?'Среднее время: ≈ 800+ мин':`Среднее время: ≈ ${Math.round(best/254*800)} мин`;
+  }catch(e){label.textContent='Не удалось прочитать цвет тайла';}
+}
 function pixel(lat,lon,z){const s=256*2**z, a=Math.sin(lat*Math.PI/180);return{x:(lon+180)/360*s,y:(.5-Math.log((1+a)/(1-a))/(4*Math.PI))*s};}
 function unpixel(x,y,z){const s=256*2**z;return{lon:x/s*360-180,lat:Math.atan(Math.sinh(Math.PI*(1-2*y/s)))*180/Math.PI};}
-function image(url){if(images.has(url))return images.get(url);const im=new Image();images.set(url,im);im.onload=draw;im.onerror=()=>{};im.src=url;if(images.size>800)images.delete(images.keys().next().value);return im;}
+function image(url){if(images.has(url))return images.get(url);const im=new Image();images.set(url,im);im.onload=draw;im.onerror=updateHover;im.src=url;if(images.size>800)images.delete(images.keys().next().value);return im;}
 function layer(template,z,alpha){const c=pixel(center.lat,center.lon,z), scale=2**(zoom-z),w=$('canvas').width,h=$('canvas').height;ctx.globalAlpha=alpha;for(let x=Math.floor((c.x-w/2/scale)/256);x<=Math.floor((c.x+w/2/scale)/256);x++)for(let y=Math.floor((c.y-h/2/scale)/256);y<=Math.floor((c.y+h/2/scale)/256);y++){const url=template.replace('{z}',z).replace('{x}',x).replace('{y}',y),im=image(url);if(im.complete&&im.naturalWidth)ctx.drawImage(im,(x*256-c.x)*scale+w/2,(y*256-c.y)*scale+h/2,256*scale,256*scale);}ctx.globalAlpha=1;}
-function draw(){const canvas=$('canvas'),rect=$('map').getBoundingClientRect();if(canvas.width!==Math.round(rect.width)||canvas.height!==Math.round(rect.height)){canvas.width=Math.round(rect.width);canvas.height=Math.round(rect.height);}ctx.clearRect(0,0,canvas.width,canvas.height);if(config?.tileUrlTemplate)layer(config.tileUrlTemplate,Math.min(config.maxZoom||15,Math.max(config.minZoom||11,zoom)),1);if(metadata&&selected)layer(`./average-tiles/${selected.slug}/${$('kind').value}/${$('time').value}/{z}/{x}/{y}.png`,Math.min(11,Math.max(10,zoom)),.83);const c=pixel(center.lat,center.lon,zoom);for(const stop of origins){const p=pixel(stop.latitude,stop.longitude,zoom),x=p.x-c.x+canvas.width/2,y=p.y-c.y+canvas.height/2;if(x<0||y<0||x>canvas.width||y>canvas.height)continue;ctx.beginPath();ctx.arc(x,y,stop===selected?7:3,0,7);ctx.fillStyle=stop===selected?'#172e88':'#fff';ctx.fill();ctx.strokeStyle='#253f4c';ctx.stroke();}}
+function draw(){const canvas=$('canvas'),rect=$('map').getBoundingClientRect();if(canvas.width!==Math.round(rect.width)||canvas.height!==Math.round(rect.height)){canvas.width=Math.round(rect.width);canvas.height=Math.round(rect.height);}ctx.clearRect(0,0,canvas.width,canvas.height);if(config?.tileUrlTemplate)layer(config.tileUrlTemplate,Math.min(config.maxZoom||15,Math.max(config.minZoom||11,zoom)),1);if(metadata&&selected)layer(`./average-tiles/${selected.slug}/${$('kind').value}/${$('time').value}/{z}/{x}/{y}.png`,Math.min(11,Math.max(10,zoom)),.83);const c=pixel(center.lat,center.lon,zoom);for(const stop of origins){const p=pixel(stop.latitude,stop.longitude,zoom),x=p.x-c.x+canvas.width/2,y=p.y-c.y+canvas.height/2;if(x<0||y<0||x>canvas.width||y>canvas.height)continue;ctx.beginPath();ctx.arc(x,y,stop===selected?7:3,0,7);ctx.fillStyle=stop===selected?'#172e88':'#fff';ctx.fill();ctx.strokeStyle='#253f4c';ctx.stroke();}updateHover();}
 function options(){const query=$('search').value.toLocaleLowerCase('ru');$('origin').replaceChildren();for(const o of origins.filter(o=>(o.label+' '+o.stopIds.join(' ')).toLocaleLowerCase('ru').includes(query))){const option=new Option(`${o.label} · ${o.stopIds.join(', ')}`,o.slug);option.selected=o===selected;$('origin').add(option);}}
 async function select(slug){selected=origins.find(o=>o.slug===slug);if(!selected)return;const token=++generation;metadata=null;options();draw();$('status').textContent='Проверка готовности…';$('source').textContent='';try{const r=await fetch(`./api/accessibility-averages/${selected.slug}.json`);if(token!==generation)return;if(r.status===404){$('status').textContent='Для этой остановки расчет еще не завершен. Она находится в общем списке.';return;}if(!r.ok)throw Error(r.status);const data=await r.json();if(token!==generation)return;metadata=data;updateInfo();draw();}catch(e){if(token===generation)$('status').textContent='Не удалось загрузить результат: '+e.message;}}
 function updateInfo(){if(!metadata)return;const snapshot=metadata.snapshots.find(s=>s.dayType===$('kind').value&&s.time===$('time').value);$('status').textContent=snapshot?.sampleDays?`Готово: ${selected.label}. Дней в выборке: ${snapshot.sampleDays}.`:'Для этого типа дня наблюдений нет.';$('source').textContent=`Архив: ${metadata.dates[0]} — ${metadata.dates.at(-1)}. Дат: ${metadata.dates.length}. Готово ${new Date(metadata.completedAt).toLocaleString('ru-RU',{hour12:false})}.`;}
@@ -31,7 +66,8 @@ for(let i=0;i<96;i++){const hh=String(Math.floor(i/4)).padStart(2,'0'),mm=String
 $('search').oninput=options;$('origin').onchange=()=>select($('origin').value);for(const id of ['kind','time'])$(id).onchange=()=>{updateInfo();draw();};
 $('plus').onclick=()=>{zoom=Math.min(17,zoom+1);draw();};$('minus').onclick=()=>{zoom=Math.max(9,zoom-1);draw();};
 $('canvas').onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,center:pixel(center.lat,center.lon,zoom)};moved=false;$('canvas').setPointerCapture(e.pointerId);};
-$('canvas').onpointermove=e=>{if(drag){const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.abs(dx)+Math.abs(dy)>4)moved=true;center=unpixel(drag.center.x-dx,drag.center.y-dy,zoom);draw();}};
+$('canvas').onpointermove=e=>{hoverPoint={x:e.clientX,y:e.clientY};if(drag){const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(Math.abs(dx)+Math.abs(dy)>4)moved=true;center=unpixel(drag.center.x-dx,drag.center.y-dy,zoom);draw();}else updateHover();};
+$('canvas').onpointerleave=()=>{hoverPoint=null;updateHover();};
 $('canvas').onpointerup=e=>{if(!moved){const rect=$('canvas').getBoundingClientRect(),c=pixel(center.lat,center.lon,zoom),x=e.clientX-rect.left,y=e.clientY-rect.top;let best=null,d=14;for(const o of origins){const p=pixel(o.latitude,o.longitude,zoom),dist=Math.hypot(p.x-c.x+rect.width/2-x,p.y-c.y+rect.height/2-y);if(dist<d){best=o;d=dist;}}if(best){$('search').value='';select(best.slug);}}drag=null;};$('canvas').onpointercancel=()=>{drag=null;};
 new ResizeObserver(draw).observe($('map'));
 async function poll(){try{const r=await fetch('./api/accessibility-averages/status.json');if(r.ok){const s=await r.json();$('job').textContent=`Расчет: ${s.status}; ${s.origin||''} ${s.date||''} ${s.minute>=0?String(Math.floor(s.minute/60)).padStart(2,'0')+':'+String(s.minute%60).padStart(2,'0'):''}`;if(!metadata&&selected){const r2=await fetch(`./api/accessibility-averages/${selected.slug}.json`);if(r2.ok)select(selected.slug);}}}catch(e){$('job').textContent='Статус расчета временно недоступен';}}
